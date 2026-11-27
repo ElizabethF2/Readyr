@@ -1,5 +1,4 @@
 import sessen, os, urllib.parse, re, time, json, datetime, html
-import feed_parser
 
 MAX_CACHE_SIZE = 3000
 IMG_EXTS = ['jpg', 'jpeg', 'gif', 'png', 'webp']
@@ -121,27 +120,23 @@ class Feed(object):
   def get(self, args):
     # Get the urls
     url = args['url'][0].replace(' ', '+')
-    if url.endswith('/'):
-      url = url[:-1]
+    # if url.endswith('/'):
+      # url = url[:-1]
 
-    api_url = url.replace('search/?', 'search.rss?')
-    if len(api_url.split('/')) == 5:
-      api_url += '/hot'
-    if '.rss' not in api_url:
-      if '?' in api_url:
-        api_url = api_url.replace('?', '.rss?')
-      else:
-        api_url = api_url + '.rss'
-
-    # Query the api
-    rss = sessen.webrequest('GET', api_url).text()
-    rss = feed_parser.parse(rss)
+    # api_url = url.replace('search/?', 'search.rss?')
+    # if len(api_url.split('/')) == 5:
+      # api_url += '/hot'
+    # if '.rss' not in api_url:
+      # if '?' in api_url:
+        # api_url = api_url.replace('?', '.rss?')
+      # else:
+        # api_url = api_url + '.rss'
 
     # Setup args
     has_max_score = 'max_score' in args
     if has_max_score:
       max_score = int(args['max_score'][0])
-    
+
     has_min_score = 'min_score' in args
     if has_min_score:
       min_score = int(args['min_score'][0])
@@ -175,6 +170,17 @@ class Feed(object):
 
     feed = {'title': title, 'link': url, 'items': []}
 
+    sp = url.split('/')
+    subs = sp[sp.index('r')+1].split('+')
+
+    # Query the api
+    items = []
+    for sub in subs:
+      api_url = 'https://arctic-shift.photon-reddit.com/api/posts/search?' + \
+                'subreddit=' + sub + '&md2html=true'
+      js = sessen.webrequest('GET', api_url).json()
+      items.extend(js['data'])
+
     # Handle subs that have gone (hopefully temporarily) private
     # if js.get('error') == 403 and js.get('reason') == 'private':
     #   now = datetime.datetime.now()
@@ -186,19 +192,19 @@ class Feed(object):
     #   })
     #   return feed
 
-    # Add children to feed
     max_img_width = args['max_img_width'][0] if 'max_img_width' in args else None
 
-    for post in reversed(rss['items']):
+    # Add items to feed
+    for post in reversed(items):
       title = post['title']
       # author = post['author']
-      id = post['guid'].split('_')[-1]
+      id = post['id']
 
-      # if has_max_score and child['data']['score'] > max_score:
-      #   continue
+      if has_max_score and post['score'] > max_score:
+        continue
 
-      # if has_min_score and child['data']['score'] < min_score:
-      #   continue
+      if has_min_score and post['score'] < min_score:
+        continue
 
       if any((e in title for e in exclude)):
         continue
@@ -211,25 +217,26 @@ class Feed(object):
       # if is_spam(child):
       #   continue
 
-      description = html.unescape(html.unescape(post['description']))
-
       try:
         author = _AUTHOR_CACHE.pop(id)
       except KeyError:
-        author = re.findall('/user/([^"]+)', description)
-        if len(author) > 0:
-          author = author[-1]
-        else:
-          author = '???'
+        author = post['author']
 
-      img_src = re.search('img src="(.+?)"', description)
-      pattern = '<!-- SC_OFF --><div.+?>(.+)</div><!-- SC_ON -->'
-      selftext = re.search(pattern, description)
+      # pattern = '<!-- SC_OFF --><div.+?>(.+)</div><!-- SC_ON -->'
+      # selftext = re.search(pattern, description)
       description = ['By <a href="https://reddit.com/u/'+author+'">u/'+author+'</a>']
-      if selftext:
-        description.append(selftext.group(1))
-      if img_src:
-        description.append('<img src="' + img_src.group(1) + '">')
+      for img in post.get('preview', {}).get('images', []):
+        img_src = img['source']['url']
+        description.append('<img src="' + img_src + '">')
+      if htm := post.get('selftext_html'):
+        description.append(html.unescape(html.unescape(htm)))
+
+      if post.get('removed_by_category') in ('moderator', 'automod_filtered') and \
+         not post.get('_meta', {}).get('was_initially_deleted'):
+        continue
+
+      if post.get('_meta', {}).get('removal_type') == 'moderator':
+        continue
 
       # media_htm = get_media_htm(child, max_img_width)
       # thumbnail = child['data']['thumbnail']
@@ -251,7 +258,7 @@ class Feed(object):
         'link': 'https://redd.it/'+id,
         'guid': id,
         'description': '<br><br>'.join(description),
-        'pubdate': post['updated'],
+        'pubdate': post['created'],
       })
 
     return feed
